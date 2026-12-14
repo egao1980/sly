@@ -904,6 +904,50 @@ Confirm that SUBFORM is correctly located."
     (should (equal "=> 3 (2 bits, #x3, #o3, #b11)"
                    (current-message)))))
 
+(defun sly-test--debug-frame (regexp)
+  "Return the number of the first SLY-DB backtrace frame matching REGEXP."
+  (let ((frames :none))
+    (with-current-buffer (sly-db-get-default-buffer)
+      (sly-eval-async '(slynk:backtrace 0 50)
+        (lambda (result) (setq frames result))))
+    (sly-wait-condition "Backtrace" (lambda () (not (eq frames :none))) 5)
+    (let ((case-fold-search t))
+      (car (cl-find-if (lambda (frame) (string-match-p regexp (cadr frame)))
+                       frames)))))
+
+(def-sly-test eval-in-frame
+    (expression expected)
+    "Evaluate an expression in the frame of a function in the debugger."
+    '(("(cl:+ 1 2)" "3 ")
+      ("x" "42 "))
+  (sly-check-top-level)
+  (sly-eval '(slynk:interactive-eval
+              "(cl:defun cl-user::sly-test-eval-in-frame-fn (x)
+                 (cl:declare (cl:optimize (cl:debug 3)))
+                 (cl:error \"stop ~a\" x))"))
+  (sly-eval-async '(cl-user::sly-test-eval-in-frame-fn 42))
+  (sly-wait-condition "Debugger" (lambda () (sly-sly-db-level= 1)) 5)
+  (unwind-protect
+      (let ((frame (sly-test--debug-frame "sly-test-eval-in-frame-fn"))
+            (result :none))
+        (sly-check "Frame found" frame)
+        (with-current-buffer (sly-db-get-default-buffer)
+          (sly-eval-async `(slynk:eval-string-in-frame ,expression ,frame
+                                                       "COMMON-LISP-USER")
+            (lambda (value) (setq result value))))
+        (sly-wait-condition "Result or another debugger level"
+                            (lambda ()
+                              (or (not (eq result :none))
+                                  (not (sly-sly-db-level= 1))))
+                            5)
+        (sly-check ("Debugger level %S, expected 1" (sly-db-level))
+          (sly-sly-db-level= 1))
+        (sly-check ("Result %S, expected it to start with %S" result expected)
+          (and (stringp result) (string-prefix-p expected result))))
+    (with-current-buffer (sly-db-get-default-buffer)
+      (sly-db-quit))
+    (sly-sync-to-top-level 5)))
+
 (def-sly-test report-condition-with-circular-list
     (format-control format-argument)
     "Test conditions involving circular lists."

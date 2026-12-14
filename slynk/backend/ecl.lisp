@@ -611,9 +611,30 @@
   (let ((fun (frame-function (elt *backtrace* frame-number))))
     (disassemble fun)))
 
+(defun frame-local-records (env)
+  "Variable records (NAME . VALUE) of the frame environment ENV."
+  (remove-duplicates
+   (remove-if-not (lambda (record)
+                    (and (consp record)
+                         (car record)
+                         (symbolp (car record))
+                         (not (constantp (car record)))
+                         (not (member (car record)
+                                      '(si::macro si::symbol-macro)))))
+                  (si::decode-ihs-env env))
+   :key #'car :from-end t))
+
 (defimplementation eval-in-frame (form frame-number)
   (let ((env (second (elt *backtrace* frame-number))))
-    (si:eval-with-env form env)))
+    (if (fboundp 'si::ihs-lex)
+        ;; ECL 26 and later: SI::IHS-ENV gives the frame's locals,
+        ;; which SI:EVAL-WITH-ENV does not accept.  Make them visible
+        ;; to FORM as symbol macros on their records.
+        (eval `(symbol-macrolet
+                   ,(loop for record in (frame-local-records env)
+                          collect `(,(car record) (cdr ',record)))
+                 ,form))
+        (si:eval-with-env form env))))
 
 ;;; frame-package
 ;;; frame-call
