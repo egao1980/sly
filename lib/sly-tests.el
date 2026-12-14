@@ -1192,6 +1192,65 @@ on *DEBUGGER-HOOK*."
                         3)
   (sly-sync-to-top-level 5))
 
+(defun sly-test--frame-action (definition call regexp action)
+  "Eval DEFINITION, then CALL, and do ACTION on the frame matching REGEXP.
+ACTION is a function of the frame number that returns a Slynk form.
+Return the value of CALL, or :none if it did not return."
+  (sly-eval `(slynk:interactive-eval ,definition))
+  (let ((result :none))
+    (sly-eval-async call (lambda (value) (setq result value)))
+    (sly-wait-condition "Debugger" (lambda () (sly-sly-db-level= 1)) 5)
+    (unwind-protect
+        (let ((frame (sly-test--debug-frame regexp)))
+          (sly-check "Frame found" frame)
+          (with-current-buffer (sly-db-get-default-buffer)
+            (sly-eval-async (funcall action frame) #'ignore))
+          (sly-wait-condition "Result or another debugger level"
+                              (lambda ()
+                                (or (not (eq result :none))
+                                    (sly-sly-db-level= 2)))
+                              5))
+      (when (sly-db-get-default-buffer)
+        (with-current-buffer (sly-db-get-default-buffer)
+          (sly-db-quit)))
+      (sly-sync-to-top-level 5))
+    result))
+
+(def-sly-test (return-from-frame (:fails-for "ccl"))
+    ()
+    "Return a value from a frame in the debugger."
+    '(())
+  (sly-check-top-level)
+  (let ((result (sly-test--frame-action
+                 "(cl:defun cl-user::sly-test-return-fn (x)
+                    (cl:declare (cl:optimize (cl:debug 3)))
+                    (cl:error \"stop ~a\" x))"
+                 '(cl-user::sly-test-return-fn 42)
+                 "sly-test-return-fn"
+                 (lambda (frame)
+                   `(slynk:sly-db-return-from-frame ,frame "(cl:+ 1 2)")))))
+    (sly-check ("Call returned %S, expected 3" result)
+      (equal result 3))))
+
+(def-sly-test (restart-frame (:fails-for "ccl"))
+    ()
+    "Restart a frame in the debugger."
+    '(())
+  (sly-check-top-level)
+  (let ((result (sly-test--frame-action
+                 "(cl:progn
+                    (cl:defparameter cl-user::*sly-test-restarts* 0)
+                    (cl:defun cl-user::sly-test-restart-fn (x)
+                      (cl:declare (cl:optimize (cl:debug 3)))
+                      (cl:if (cl:= 1 (cl:incf cl-user::*sly-test-restarts*))
+                             (cl:error \"stop ~a\" x)
+                             (cl:* x 2))))"
+                 '(cl-user::sly-test-restart-fn 42)
+                 "sly-test-restart-fn"
+                 (lambda (frame) `(slynk:restart-frame ,frame)))))
+    (sly-check ("Restarted call returned %S, expected 84" result)
+      (equal result 84))))
+
 (def-sly-test end-of-file
     (expr)
     "Signalling END-OF-FILE should invoke the debugger."
